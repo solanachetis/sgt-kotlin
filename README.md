@@ -33,7 +33,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.github.solanachetis.sgt-kotlin:sgt-core:v0.2.0")
+    implementation("com.github.solanachetis.sgt-kotlin:sgt-core:v0.3.0")
 }
 ```
 
@@ -41,9 +41,15 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("com.github.solanachetis.sgt-kotlin:sgt-android:v0.2.0")
+    implementation("com.github.solanachetis.sgt-kotlin:sgt-android:v0.3.0")
 }
 ```
+
+### Upgrading from v0.2.0
+
+- `expectedDomain` and `expectedNonce` are now required in `verifySeekerSignIn(...)` and `SiwsVerifier.verify(...)`.
+- `SeekerSignInRequest` now requires a `nonce`, and messages expire after 10 minutes unless you set `expirationTime`.
+- Incomplete RPC responses now throw `SolanaRpcException` instead of returning `NotVerified`.
 
 ---
 
@@ -133,7 +139,7 @@ In Jetpack Compose, collect `seekerAuth.state.collectAsState()` (`Disconnected`,
 - **Domain and nonce are mandatory** in `verifySeekerSignIn(...)` and `SiwsVerifier.verify(...)`; without them a signature could be replayed or reused from another site. Android sign-in messages expire after 10 minutes by default.
 - **Single-use nonces**: generate a fresh random nonce (≥ 8 chars) per sign-in attempt on your backend and invalidate it once verified.
 - **Mainnet-verified anti-spoofing invariants**: `SgtVerifier` enforces Token-2022 program ownership, non-executable accounts, wallet ownership, `amount == 1`, `decimals == 0`, `supply == 1`, `mintAuthority == GT2zuHVaZQYZSyQMgJPLzvkmyztfyXg2NJunqFp4p3A4`, `MetadataPointer.metadataAddress == GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`, `GroupMemberPointer.memberAddress == mint`, and `TokenGroupMember` (`group == GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`, `mint == mint`).
-- **DAS mode** (`useDasApi = true`) only uses DAS to find candidate assets; each mint is then checked on-chain against the same invariants.
+- **DAS mode** (`useDasApi = true`) only uses DAS to find candidate assets; each mint is then checked on-chain against the same invariants. It is tested with mocked responses only, not yet against a live DAS provider.
 - **RPC failures throw** `SolanaRpcException`, including incomplete responses: they are never reported as "no SGT".
 - **Do not put secret RPC API keys in an Android app**: anyone can extract them from the APK.
 
