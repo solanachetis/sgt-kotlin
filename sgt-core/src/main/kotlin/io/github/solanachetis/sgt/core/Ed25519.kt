@@ -39,6 +39,9 @@ object Ed25519 {
     /**
      * Strictly verifies an Ed25519 [signature] (64 bytes) over [message] using a 32-byte [publicKey]
      * according to RFC 8032 §5.1.7.
+     *
+     * Small-order public keys and R values are rejected as well: for such keys (e.g. the all-zero
+     * System Program address) valid-looking signatures can be produced without any private key.
      */
     fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
         if (publicKey.size != 32 || signature.size != 64) return false
@@ -51,6 +54,7 @@ object Ed25519 {
         val s = decodeLittleEndian(sBytes)
 
         if (s < BigInteger.ZERO || s >= L) return false
+        if (isSmallOrder(pointA) || isSmallOrder(pointR)) return false
 
         val sha512 = MessageDigest.getInstance("SHA-512")
         sha512.update(rBytes)
@@ -134,6 +138,13 @@ object Ed25519 {
             k = k.shiftRight(1)
         }
         return result
+    }
+
+    /** True if the point's order divides the curve cofactor, i.e. `[8]P` is the identity. */
+    private fun isSmallOrder(point: ExtendedPoint): Boolean {
+        var multiple = point
+        repeat(3) { multiple = add(multiple, multiple) }
+        return pointsEqual(multiple, IDENTITY)
     }
 
     private fun pointsEqual(p1: ExtendedPoint, p2: ExtendedPoint): Boolean {

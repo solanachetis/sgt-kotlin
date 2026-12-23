@@ -7,7 +7,11 @@ import io.github.solanachetis.sgt.core.PublicKey
 import io.github.solanachetis.sgt.core.RpcTransport
 import io.github.solanachetis.sgt.core.SolanaRpcException
 import io.github.solanachetis.sgt.siws.SiwsMessage
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -239,11 +243,70 @@ class SeekerAuthClientTest {
 
         val outcome = client.signInWithSeekerInternal(
             sender = null,
-            request = SeekerSignInRequest(domain = "myapp.example.org"),
+            request = SeekerSignInRequest(domain = "myapp.example.org", nonce = "nonce-timeout1"),
             timeoutMs = 50L
         )
 
         assertTrue(outcome is SeekerSignInOutcome.Cancelled)
         assertEquals(SeekerAuthState.Disconnected, client.state.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancelling while the wallet is open does not leave state stuck on Connecting`() = runTest {
+        val gateway = FakeMwaGateway { _, _ -> awaitCancellation() }
+        val core = SgtAuthClient.mainnet("https://mock.rpc", RpcTransport { _, _ -> "{}" })
+        val client = SeekerAuthClient(gateway, core, InMemorySeekerSessionStore())
+
+        val job = launch {
+            client.signInWithSeekerInternal(
+                sender = null,
+                request = SeekerSignInRequest(domain = "myapp.example.org", nonce = "nonce-cancel1")
+            )
+        }
+        runCurrent()
+        assertEquals(SeekerAuthState.Connecting, client.state.value)
+
+        job.cancel()
+        job.join()
+        assertEquals(SeekerAuthState.Disconnected, client.state.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancelling during the SGT check restores and keeps the previous session`() = runTest {
+        val previous = SeekerSession(walletAddress = "previous", authToken = "old", isVerifiedSeeker = true)
+        val store = InMemorySeekerSessionStore(previous)
+        val gateway = FakeMwaGateway { _, _ ->
+            MwaSignInResponse.SignedIn(
+                publicKeyBytes = ByteArray(32) { 5 },
+                signedMessageBytes = "unused".toByteArray(),
+                signatureBytes = ByteArray(64),
+                authToken = "new"
+            )
+        }
+        val core = SgtAuthClient.mainnet("https://mock.rpc", RpcTransport { _, _ -> awaitCancellation() })
+        val client = SeekerAuthClient(gateway, core, store)
+
+        val job = launch {
+            client.signInWithSeekerInternal(
+                sender = null,
+                request = SeekerSignInRequest(domain = "myapp.example.org", nonce = "nonce-cancel2"),
+                verifySignatureLocally = false
+            )
+        }
+        runCurrent()
+        assertEquals(SeekerAuthState.Connecting, client.state.value)
+
+        job.cancel()
+        job.join()
+        assertEquals(SeekerAuthState.Connected(previous), client.state.value)
+        assertEquals(previous, store.load())
+    }
+
+    @Test
+    fun `sign-in requests expire by default`() {
+        val request = SeekerSignInRequest(domain = "myapp.example.org", nonce = "nonce-12345678")
+        assertTrue(Instant.parse(request.expirationTime!!).isAfter(Instant.now()))
     }
 }

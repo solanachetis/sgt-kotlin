@@ -3,9 +3,10 @@ package io.github.solanachetis.sgt.token
 import io.github.solanachetis.sgt.SgtConstants
 import io.github.solanachetis.sgt.core.PublicKey
 import io.github.solanachetis.sgt.core.SolanaRpcClient
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import io.github.solanachetis.sgt.core.SolanaRpcException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Configuration for strict anti-spoofing SGT verification, defaulting to all official
@@ -60,6 +61,21 @@ class SgtVerifier(
             return SgtVerificationResult.NotVerified(wallet, "No eligible Token-2022 accounts found for wallet")
         }
 
+        findGenuineSgt(wallet, candidateMints)?.let { return it }
+
+        return SgtVerificationResult.NotVerified(
+            wallet = wallet,
+            reason = "Wallet does not hold a valid SGT in group ${config.sgtGroupAddress.toBase58()}"
+        )
+    }
+
+    /**
+     * Reads the candidate mints on-chain and returns the first one matching every SGT invariant.
+     */
+    private suspend fun findGenuineSgt(
+        wallet: PublicKey,
+        candidateMints: List<PublicKey>
+    ): SgtVerificationResult.Verified? {
         for (chunk in candidateMints.chunked(100)) {
             val mintAccounts = rpcClient.getMultipleAccounts(chunk)
             for (i in chunk.indices) {
@@ -81,11 +97,7 @@ class SgtVerifier(
                 )
             }
         }
-
-        return SgtVerificationResult.NotVerified(
-            wallet = wallet,
-            reason = "Wallet does not hold a valid SGT in group ${config.sgtGroupAddress.toBase58()}"
-        )
+        return null
     }
 
     internal fun matchesSgtCriteria(mintAddress: PublicKey, mintInfo: Token2022MintInfo): Boolean {
@@ -120,37 +132,42 @@ class SgtVerifier(
     }
 
     /**
-     * Single-request verification using a DAS-compatible RPC (e.g. Helius `getAssetsByOwner`).
+     * Verification using a DAS-compatible RPC (e.g. Helius `getAssetsByOwner`).
+     *
+     * DAS is only used to find which assets the wallet owns. Every candidate mint is then read
+     * on-chain and must match the same invariants as [verify].
+     *
+     * @throws SolanaRpcException if the RPC fails, returns an incomplete response, or the wallet
+     * holds more assets than can be scanned.
      */
     suspend fun verifyViaDas(wallet: PublicKey): SgtVerificationResult {
-        val result = rpcClient.getAssetsByOwnerDas(wallet)
-        val items = result["items"]?.jsonArray ?: return SgtVerificationResult.NotVerified(
-            wallet,
-            "No DAS assets returned for wallet"
-        )
-
         val expectedGroup = config.sgtGroupAddress.toBase58()
-        for (itemElement in items) {
-            val item = itemElement.jsonObject
-            val grouping = item["grouping"]?.jsonArray ?: continue
-            val matchesGroup = grouping.any { groupEl ->
-                val groupObj = groupEl.jsonObject
-                groupObj["group_value"]?.jsonPrimitive?.content == expectedGroup
-            }
-            if (matchesGroup) {
-                val mintId = item["id"]?.jsonPrimitive?.content ?: continue
-                val mintPubkey = PublicKey.fromBase58OrNull(mintId) ?: continue
-                return SgtVerificationResult.Verified(
+
+        for (page in 1..MAX_DAS_PAGES) {
+            val items = rpcClient.getAssetsByOwnerDas(wallet, page = page, limit = DAS_PAGE_SIZE)["items"] as? JsonArray
+                ?: throw SolanaRpcException("Missing 'items' in RPC response for getAssetsByOwner")
+
+            // Loose pre-filter only: the on-chain check below is what decides.
+            val candidateMints = items
+                .filter { it.toString().contains(expectedGroup) }
+                .mapNotNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.content }
+                .mapNotNull { PublicKey.fromBase58OrNull(it) }
+                .distinct()
+            findGenuineSgt(wallet, candidateMints)?.let { return it }
+
+            if (items.size < DAS_PAGE_SIZE) {
+                return SgtVerificationResult.NotVerified(
                     wallet = wallet,
-                    sgtMint = mintPubkey,
-                    groupAddress = config.sgtGroupAddress
+                    reason = "No genuine SGT in group $expectedGroup found via DAS API"
                 )
             }
         }
 
-        return SgtVerificationResult.NotVerified(
-            wallet = wallet,
-            reason = "No asset in SGT group $expectedGroup found via DAS API"
-        )
+        throw SolanaRpcException("Wallet holds too many assets to scan via DAS; use verify() instead")
+    }
+
+    private companion object {
+        const val DAS_PAGE_SIZE = 1000
+        const val MAX_DAS_PAGES = 20
     }
 }

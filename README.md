@@ -130,8 +130,11 @@ In Jetpack Compose, collect `seekerAuth.state.collectAsState()` (`Disconnected`,
 ## Security notes
 
 - **Never rely on client-side SGT checks alone** for airdrops, rewards, or one-per-device limits. Always verify `BackendVerificationPayload` on your backend server using `SgtAuthClient.verifySeekerSignIn(...)`.
+- **Domain and nonce are mandatory** in `verifySeekerSignIn(...)` and `SiwsVerifier.verify(...)`; without them a signature could be replayed or reused from another site. Android sign-in messages expire after 10 minutes by default.
 - **Single-use nonces**: generate a fresh random nonce (≥ 8 chars) per sign-in attempt on your backend and invalidate it once verified.
 - **Mainnet-verified anti-spoofing invariants**: `SgtVerifier` enforces Token-2022 program ownership, non-executable accounts, wallet ownership, `amount == 1`, `decimals == 0`, `supply == 1`, `mintAuthority == GT2zuHVaZQYZSyQMgJPLzvkmyztfyXg2NJunqFp4p3A4`, `MetadataPointer.metadataAddress == GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`, `GroupMemberPointer.memberAddress == mint`, and `TokenGroupMember` (`group == GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`, `mint == mint`).
+- **DAS mode** (`useDasApi = true`) only uses DAS to find candidate assets; each mint is then checked on-chain against the same invariants.
+- **RPC failures throw** `SolanaRpcException`, including incomplete responses: they are never reported as "no SGT".
 - **Do not put secret RPC API keys in an Android app**: anyone can extract them from the APK.
 
 ## Not included

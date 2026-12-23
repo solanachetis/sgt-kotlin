@@ -49,14 +49,16 @@ class SgtAuthClient(
      * 1. Verifies the SIWS Ed25519 signature, domain, nonce, and timestamps.
      * 2. Verifies on-chain that the signed wallet holds a genuine Seeker Genesis Token (SGT).
      *
+     * [expectedNonce] must be the single-use nonce your backend issued for this sign-in attempt.
+     *
      * Note: RPC or network failures throw [io.github.solanachetis.sgt.core.SolanaRpcException]
      * so callers can distinguish transient RPC errors from unverified wallets.
      */
     suspend fun verifySeekerSignIn(
         rawSiwsMessage: String,
         signatureBase58: String,
-        expectedDomain: String? = null,
-        expectedNonce: String? = null,
+        expectedDomain: String,
+        expectedNonce: String,
         useDasApi: Boolean = false,
         now: Instant = Instant.now()
     ): SeekerAuthResult {

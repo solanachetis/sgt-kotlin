@@ -8,16 +8,19 @@ import java.time.Instant
 
 /**
  * Input parameters for initiating a Sign-In With Solana (SIWS) session via Mobile Wallet Adapter / Seed Vault.
+ *
+ * [nonce] must be a fresh single-use value issued by your backend. Messages expire after
+ * [DEFAULT_TTL_SECONDS] unless [expirationTime] is set explicitly.
  */
 data class SeekerSignInRequest(
     val domain: String,
     val statement: String = "Sign in to verify your Solana Seeker.",
-    val nonce: String? = null,
+    val nonce: String,
     val uri: String? = null,
     val version: String? = "1",
     val chainId: String? = "mainnet",
     val issuedAt: String? = Instant.now().toString(),
-    val expirationTime: String? = null,
+    val expirationTime: String? = Instant.now().plusSeconds(DEFAULT_TTL_SECONDS).toString(),
     val notBefore: String? = null,
     val requestId: String? = null,
     val resources: List<String> = emptyList(),
@@ -25,9 +28,11 @@ data class SeekerSignInRequest(
 ) {
     init {
         require(domain.isNotBlank()) { "SIWS domain must not be blank" }
-        if (nonce != null) {
-            require(nonce.length >= 8) { "SIWS nonce must be at least 8 characters long" }
-        }
+        require(nonce.isNotBlank() && nonce.length >= 8) { "SIWS nonce must be at least 8 characters long" }
+    }
+
+    companion object {
+        const val DEFAULT_TTL_SECONDS = 600L
     }
 }
 

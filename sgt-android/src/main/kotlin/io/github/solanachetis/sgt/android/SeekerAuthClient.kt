@@ -87,6 +87,34 @@ class SeekerAuthClient(
         val previousSession = sessionStore.load()
         _state.value = SeekerAuthState.Connecting
 
+        return try {
+            performSignIn(
+                previousSession = previousSession,
+                sender = sender,
+                request = request,
+                verifySignatureLocally = verifySignatureLocally,
+                verifySgtOnChain = verifySgtOnChain,
+                useDasApi = useDasApi,
+                timeoutMs = timeoutMs,
+                now = now
+            )
+        } catch (e: Throwable) {
+            // Includes cancellation (e.g. the screen was closed): never stay stuck on Connecting.
+            restoreOrDisconnect(previousSession)
+            throw e
+        }
+    }
+
+    private suspend fun performSignIn(
+        previousSession: SeekerSession?,
+        sender: ActivityResultSender?,
+        request: SeekerSignInRequest,
+        verifySignatureLocally: Boolean,
+        verifySgtOnChain: Boolean,
+        useDasApi: Boolean,
+        timeoutMs: Long,
+        now: Instant
+    ): SeekerSignInOutcome {
         val mwaResponse = try {
             withTimeout(timeoutMs) {
                 gateway.signIn(
@@ -96,6 +124,7 @@ class SeekerAuthClient(
                 )
             }
         } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             restoreOrDisconnect(previousSession)
             return SeekerSignInOutcome.Cancelled("Wallet sign-in timed out after ${timeoutMs}ms")
         }
