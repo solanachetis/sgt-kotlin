@@ -1,0 +1,95 @@
+package io.github.solanachetis.sgt.android
+
+import io.github.solanachetis.sgt.core.PublicKey
+import io.github.solanachetis.sgt.siws.SiwsMessage
+import io.github.solanachetis.sgt.token.SgtVerificationResult
+import kotlinx.serialization.Serializable
+import java.time.Instant
+
+/**
+ * Input parameters for initiating a Sign-In With Solana (SIWS) session via Mobile Wallet Adapter / Seed Vault.
+ */
+data class SeekerSignInRequest(
+    val domain: String,
+    val statement: String = "Sign in to verify your Solana Seeker.",
+    val nonce: String? = null,
+    val uri: String? = null,
+    val version: String? = "1",
+    val chainId: String? = "mainnet",
+    val issuedAt: String? = Instant.now().toString(),
+    val expirationTime: String? = null,
+    val notBefore: String? = null,
+    val requestId: String? = null,
+    val resources: List<String> = emptyList(),
+    val address: String? = null
+) {
+    init {
+        require(domain.isNotBlank()) { "SIWS domain must not be blank" }
+        if (nonce != null) {
+            require(nonce.length >= 8) { "SIWS nonce must be at least 8 characters long" }
+        }
+    }
+}
+
+/**
+ * Serializable payload ready to POST to your backend server for authoritative
+ * SIWS + SGT verification via `SgtAuthClient.verifySeekerSignIn(...)`.
+ */
+@Serializable
+data class BackendVerificationPayload(
+    val walletAddress: String,
+    val rawSiwsMessage: String,
+    val signatureBase58: String
+)
+
+/**
+ * Persisted Solana Seeker wallet session cached across app launches.
+ */
+@Serializable
+data class SeekerSession(
+    val walletAddress: String,
+    val authToken: String,
+    val accountLabel: String? = null,
+    val walletUriBase: String? = null,
+    val isVerifiedSeeker: Boolean = false,
+    val sgtMint: String? = null
+) {
+    val displayName: String
+        get() = accountLabel?.takeIf { it.isNotBlank() }
+            ?: if (walletAddress.length > 10) {
+                "${walletAddress.take(4)}...${walletAddress.takeLast(4)}"
+            } else {
+                walletAddress
+            }
+}
+
+/**
+ * Outcome of [SeekerAuthClient.signInWithSeeker].
+ */
+sealed class SeekerSignInOutcome {
+    data class Success(
+        val wallet: PublicKey,
+        val authToken: String,
+        val rawSiwsMessage: String,
+        val signatureBase58: String,
+        val parsedSiwsMessage: SiwsMessage?,
+        val backendPayload: BackendVerificationPayload,
+        val sgt: SgtVerificationResult? = null
+    ) : SeekerSignInOutcome() {
+        val isVerifiedSeeker: Boolean get() = sgt?.isVerified == true
+    }
+
+    data class NoWalletFound(val message: String) : SeekerSignInOutcome()
+    data class Cancelled(val reason: String) : SeekerSignInOutcome()
+    data class Failure(val reason: String, val cause: Throwable? = null) : SeekerSignInOutcome()
+}
+
+/**
+ * Reactive UI state exposed via `StateFlow` for Jetpack Compose / ViewModel integration.
+ */
+sealed class SeekerAuthState {
+    data object Disconnected : SeekerAuthState()
+    data object Connecting : SeekerAuthState()
+    data class Connected(val session: SeekerSession) : SeekerAuthState()
+    data class Error(val reason: String) : SeekerAuthState()
+}
