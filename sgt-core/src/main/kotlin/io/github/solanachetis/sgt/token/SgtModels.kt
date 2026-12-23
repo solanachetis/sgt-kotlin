@@ -37,10 +37,13 @@ data class TokenAccountHeader(
  */
 data class Token2022MintInfo(
     val mintAuthority: PublicKey?,
+    val freezeAuthority: PublicKey?,
     val supply: Long,
     val decimals: Int,
     val isInitialized: Boolean,
     val isNonTransferable: Boolean,
+    val mintCloseAuthority: PublicKey?,
+    val permanentDelegate: PublicKey?,
     val metadataPointerAddress: PublicKey?,
     val groupMemberPointerAddress: PublicKey?,
     val tokenGroupMember: TokenGroupMemberExtension?,

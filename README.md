@@ -6,8 +6,8 @@
 
 Verifies the **Seeker Genesis Token (SGT)** and **Sign-In With Solana (SIWS)** from Kotlin (JVM and Android).
 
-- **`:sgt-core`** — checks Token-2022 SGT ownership on Solana mainnet (standard RPC or Helius DAS) and verifies SIWS challenges using a zero-dependency RFC 8032 Ed25519 verifier (works on Android API 26+ and JVM 17+).
-- **`:sgt-android`** — wraps Mobile Wallet Adapter 2.0 (`mobile-wallet-adapter-clientlib-ktx`) for Seed Vault SIWS sign-in, defensive cancellation/timeout handling, session caching, and a Compose-ready `StateFlow`.
+- **`:sgt-core`** — checks Token-2022 SGT ownership on Solana mainnet (standard RPC or Helius DAS) against the live Mainnet SGT mint invariants (`SGT_MINT_AUTHORITY`, `SGT_GROUP_ADDRESS`, `SGT_METADATA_ADDRESS`, `GroupMemberPointer`, `TokenGroupMember`) and verifies SIWS challenges using a zero-dependency RFC 8032 Ed25519 verifier (Android API 26+ and JVM 17+).
+- **`:sgt-android`** — wraps Mobile Wallet Adapter 2.0 (`mobile-wallet-adapter-clientlib-ktx`) for Seed Vault SIWS sign-in, defensive cancellation/timeout handling, explicit network error separation (`SgtCheckOutcome.NetworkError`), session caching, and a Compose-ready `StateFlow`.
 
 **Unofficial.** A community library, not made or endorsed by Solana Mobile.
 
@@ -33,7 +33,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.github.solanachetis.sgt-kotlin:sgt-core:v0.1.0")
+    implementation("com.github.solanachetis.sgt-kotlin:sgt-core:v0.2.0")
 }
 ```
 
@@ -41,7 +41,7 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("com.github.solanachetis.sgt-kotlin:sgt-android:v0.1.0")
+    implementation("com.github.solanachetis.sgt-kotlin:sgt-android:v0.2.0")
 }
 ```
 
@@ -69,7 +69,13 @@ if (result.isAuthenticated) {
 }
 ```
 
-You can also inspect SGT ownership directly with `client.sgt.verify(walletAddress)` (standard RPC) or `client.sgt.verifyViaDas(wallet)` (single-request DAS RPC).
+If your app already has an HTTP client (OkHttp, Retrofit, or `web3-solana`), pass a custom `RpcTransport` lambda instead of using Ktor CIO:
+
+```kotlin
+val client = SgtAuthClient.mainnet("https://your-mainnet-rpc.example") { url, jsonBody ->
+    myHttpClient.postJson(url, jsonBody)
+}
+```
 
 ---
 
@@ -81,6 +87,7 @@ import com.solana.mobilewalletadapter.clientlib.ActivityResultSender
 import io.github.solanachetis.sgt.android.SeekerAuthClient
 import io.github.solanachetis.sgt.android.SeekerSignInOutcome
 import io.github.solanachetis.sgt.android.SeekerSignInRequest
+import io.github.solanachetis.sgt.android.SgtCheckOutcome
 
 val seekerAuth = SeekerAuthClient(
     context = applicationContext,
@@ -101,6 +108,12 @@ val outcome = seekerAuth.signInWithSeeker(
 
 when (outcome) {
     is SeekerSignInOutcome.Success -> {
+        when (val sgt = outcome.sgtCheck) {
+            is SgtCheckOutcome.Verified -> { /* Genuine SGT holder */ }
+            is SgtCheckOutcome.NotVerified -> { /* Wallet has no SGT */ }
+            is SgtCheckOutcome.NetworkError -> { /* Transient RPC error — retry later */ }
+            SgtCheckOutcome.Skipped -> Unit
+        }
         // Send outcome.backendPayload (JSON) to your backend for authoritative verification
         postToBackend(outcome.backendPayload)
     }
@@ -118,7 +131,7 @@ In Jetpack Compose, collect `seekerAuth.state.collectAsState()` (`Disconnected`,
 
 - **Never rely on client-side SGT checks alone** for airdrops, rewards, or one-per-device limits. Always verify `BackendVerificationPayload` on your backend server using `SgtAuthClient.verifySeekerSignIn(...)`.
 - **Single-use nonces**: generate a fresh random nonce (≥ 8 chars) per sign-in attempt on your backend and invalidate it once verified.
-- **Anti-spoofing invariants**: `SgtVerifier` verifies Token-2022 program ownership, wallet ownership, `amount == 1`, `decimals == 0`, `supply == 1`, `TokenGroupMember.group == GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`, `TokenGroupMember.mint == mint`, and `GroupMemberPointer` consistency (plus optional `expectedMintAuthority`, `expectedMetadataAddress`, and `NonTransferable`).
+- **Mainnet-verified anti-spoofing invariants**: `SgtVerifier` enforces Token-2022 program ownership, non-executable accounts, wallet ownership, `amount == 1`, `decimals == 0`, `supply == 1`, `mintAuthority == GT2zuHVaZQYZSyQMgJPLzvkmyztfyXg2NJunqFp4p3A4`, `MetadataPointer.metadataAddress == GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`, `GroupMemberPointer.memberAddress == mint`, and `TokenGroupMember` (`group == GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`, `mint == mint`).
 - **Do not put secret RPC API keys in an Android app**: anyone can extract them from the APK.
 
 ## Not included
@@ -129,8 +142,12 @@ In Jetpack Compose, collect `seekerAuth.state.collectAsState()` (`Disconnected`,
 ## Tests
 
 ```sh
+# Offline unit tests (includes a real 450-byte Mainnet SGT binary fixture)
 gradle :sgt-core:check
 gradle :sgt-android:testDebugUnitTest
+
+# Optional live Solana Mainnet check against a real Seeker wallet
+SGT_LIVE_WALLET=<SEEKER_WALLET_BASE58> gradle :sgt-core:test --tests '*LiveTest'
 ```
 
 ## License

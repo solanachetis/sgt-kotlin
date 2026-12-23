@@ -1,17 +1,12 @@
 package io.github.solanachetis.sgt
 
-import io.ktor.client.*
-import io.ktor.client.engine.mock.*
-import io.ktor.http.*
 import io.github.solanachetis.sgt.core.Base58
 import io.github.solanachetis.sgt.core.PublicKey
-import io.github.solanachetis.sgt.core.SolanaRpcClient
+import io.github.solanachetis.sgt.core.RpcTransport
 import io.github.solanachetis.sgt.siws.SiwsMessage
-import io.github.solanachetis.sgt.token.Token2022Parser
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyPairGenerator
@@ -42,33 +37,11 @@ class SgtAuthClientTest {
         return Base64.getEncoder().encodeToString(buf.array())
     }
 
-    private fun mockSgtMintB64(mint: PublicKey, group: PublicKey, memberNumber: Int): String {
-        val out = ByteArrayOutputStream()
-        val header = ByteBuffer.allocate(166).order(ByteOrder.LITTLE_ENDIAN)
-        header.position(36)
-        header.putLong(1L)
-        header.put(0)
-        header.put(1)
-        header.position(Token2022Parser.ACCOUNT_TYPE_OFFSET)
-        header.put(Token2022Parser.ACCOUNT_TYPE_MINT)
-        out.write(header.array())
-
-        out.write(Token2022Parser.EXT_TOKEN_GROUP_MEMBER and 0xFF)
-        out.write((Token2022Parser.EXT_TOKEN_GROUP_MEMBER ushr 8) and 0xFF)
-        out.write(68)
-        out.write(0)
-        out.write(mint.bytes)
-        out.write(group.bytes)
-        out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(memberNumber).array())
-        return Base64.getEncoder().encodeToString(out.toByteArray())
-    }
-
     @Test
-    fun `verifySeekerSignIn authenticates valid SIWS + SGT end to end`() = runTest {
+    fun `verifySeekerSignIn authenticates valid SIWS + real Mainnet SGT fixture end to end`() = runTest {
         val (wallet, privKey) = generateKeypair()
-        val sgtMint = PublicKey(ByteArray(32) { 42 })
+        val sgtMint = PublicKey(SgtVerifierTest.REAL_MAINNET_SGT_MINT)
         val tokenAcc = PublicKey(ByteArray(32) { 43 })
-        val group = PublicKey(SgtConstants.SGT_GROUP_ADDRESS)
         val now = Instant.parse("2026-12-23T15:00:00Z")
 
         val challenge = SiwsMessage.createChallenge(
@@ -80,13 +53,10 @@ class SgtAuthClientTest {
         )
         val rawMsg = challenge.toMessageString()
         val signatureBase58 = sign(privKey, rawMsg.toByteArray(Charsets.UTF_8))
-
         val tokenAccB64 = mockTokenAccountB64(sgtMint, wallet)
-        val sgtMintB64 = mockSgtMintB64(sgtMint, group, 777)
 
-        val engine = MockEngine { request ->
-            val body = request.body.toByteArray().decodeToString()
-            val json = when {
+        val transport = RpcTransport { _, body ->
+            when {
                 body.contains("getTokenAccountsByOwner") -> """
                     {
                       "jsonrpc": "2.0", "id": 1,
@@ -108,20 +78,19 @@ class SgtAuthClientTest {
                       "jsonrpc": "2.0", "id": 2,
                       "result": {
                         "value": [{
-                          "lamports": 1461600,
+                          "lamports": 4093200,
                           "owner": "${SgtConstants.TOKEN_2022_PROGRAM_ID}",
                           "executable": false,
-                          "data": ["$sgtMintB64", "base64"]
+                          "data": ["${SgtVerifierTest.REAL_MAINNET_SGT_MINT_B64}", "base64"]
                         }]
                       }
                     }
                 """.trimIndent()
                 else -> error("Unexpected RPC: $body")
             }
-            respond(json, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
         }
 
-        val client = SgtAuthClient(SolanaRpcClient("https://mock.rpc", HttpClient(engine)))
+        val client = SgtAuthClient.mainnet("https://mock.rpc", transport)
         val auth = client.verifySeekerSignIn(
             rawSiwsMessage = rawMsg,
             signatureBase58 = signatureBase58,
@@ -134,6 +103,6 @@ class SgtAuthClientTest {
         val ok = auth as SeekerAuthResult.Authenticated
         assertEquals(wallet, ok.wallet)
         assertEquals(sgtMint, ok.sgtMint)
-        assertEquals(777L, ok.memberNumber)
+        assertEquals(122117L, ok.memberNumber)
     }
 }

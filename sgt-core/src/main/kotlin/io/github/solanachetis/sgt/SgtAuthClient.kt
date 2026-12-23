@@ -3,6 +3,7 @@ package io.github.solanachetis.sgt
 import io.ktor.client.*
 import io.ktor.client.engine.cio.*
 import io.github.solanachetis.sgt.core.PublicKey
+import io.github.solanachetis.sgt.core.RpcTransport
 import io.github.solanachetis.sgt.core.SolanaRpcClient
 import io.github.solanachetis.sgt.siws.SiwsMessage
 import io.github.solanachetis.sgt.siws.SiwsVerificationResult
@@ -47,6 +48,9 @@ class SgtAuthClient(
      * Authoritative two-step Seeker verification:
      * 1. Verifies the SIWS Ed25519 signature, domain, nonce, and timestamps.
      * 2. Verifies on-chain that the signed wallet holds a genuine Seeker Genesis Token (SGT).
+     *
+     * Note: RPC or network failures throw [io.github.solanachetis.sgt.core.SolanaRpcException]
+     * so callers can distinguish transient RPC errors from unverified wallets.
      */
     suspend fun verifySeekerSignIn(
         rawSiwsMessage: String,
@@ -101,6 +105,14 @@ class SgtAuthClient(
             ownsClient: Boolean = true
         ): SgtAuthClient {
             val rpc = SolanaRpcClient(rpcUrl = rpcUrl, httpClient = httpClient, ownsClient = ownsClient)
+            return SgtAuthClient(rpcClient = rpc)
+        }
+
+        fun mainnet(
+            rpcUrl: String = SgtConstants.MAINNET_RPC_URL,
+            transport: RpcTransport
+        ): SgtAuthClient {
+            val rpc = SolanaRpcClient(rpcUrl = rpcUrl, transport = transport)
             return SgtAuthClient(rpcClient = rpc)
         }
     }

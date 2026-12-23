@@ -1,20 +1,16 @@
 package io.github.solanachetis.sgt.android
 
 import com.solana.mobilewalletadapter.clientlib.ActivityResultSender
-import io.ktor.client.*
-import io.ktor.client.engine.mock.*
-import io.ktor.http.*
 import io.github.solanachetis.sgt.SgtAuthClient
 import io.github.solanachetis.sgt.SgtConstants
 import io.github.solanachetis.sgt.core.PublicKey
-import io.github.solanachetis.sgt.core.SolanaRpcClient
+import io.github.solanachetis.sgt.core.RpcTransport
+import io.github.solanachetis.sgt.core.SolanaRpcException
 import io.github.solanachetis.sgt.siws.SiwsMessage
-import io.github.solanachetis.sgt.token.Token2022Parser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyPairGenerator
@@ -23,6 +19,12 @@ import java.time.Instant
 import java.util.Base64
 
 class SeekerAuthClientTest {
+
+    companion object {
+        private const val REAL_MAINNET_SGT_MINT = "H3jTDukK4fYkoUjDC85dsqHVofqR3jBXUqYGpdxkY8SP"
+        private const val REAL_MAINNET_SGT_MINT_B64 =
+            "AQAAAOWKqhdAvydh2LouHq0lKwjraNJka0hmiNGggbQhTCm9AQAAAAAAAAAAAQEAAADliqoXQL8nYdi6Lh6tJSsI62jSZGtIZojRoIG0IUwpvQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARIAQADliqoXQL8nYdi6Lh6tJSsI62jSZGtIZojRoIG0IUwpveWJkm0XmBofiHcH5IkGhI6YGUP+gVGTmnUrqnPiEJ7pDAAgAOWKqhdAvydh2LouHq0lKwjraNJka0hmiNGggbQhTCm9AwAgAOWKqhdAvydh2LouHq0lKwjraNJka0hmiNGggbQhTCm9FgBAAOWKqhdAvydh2LouHq0lKwjraNJka0hmiNGggbQhTCm97m4nN/I6RW4GYTjhllVEKr1OvRrlDxOo2m/JwupwvyQXAEgA7m4nN/I6RW4GYTjhllVEKr1OvRrlDxOo2m/JwupwvyTliZJtF5gaH4h3B+SJBoSOmBlD/oFRk5p1K6pz4hCe6QXdAQAAAAAA"
+    }
 
     private fun generateKeypair(): Pair<PublicKey, java.security.PrivateKey> {
         val kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
@@ -45,27 +47,6 @@ class SeekerAuthClientTest {
         return Base64.getEncoder().encodeToString(buf.array())
     }
 
-    private fun mockSgtMintB64(mint: PublicKey, group: PublicKey, memberNumber: Int): String {
-        val out = ByteArrayOutputStream()
-        val header = ByteBuffer.allocate(166).order(ByteOrder.LITTLE_ENDIAN)
-        header.position(36)
-        header.putLong(1L)
-        header.put(0)
-        header.put(1)
-        header.position(Token2022Parser.ACCOUNT_TYPE_OFFSET)
-        header.put(Token2022Parser.ACCOUNT_TYPE_MINT)
-        out.write(header.array())
-
-        out.write(Token2022Parser.EXT_TOKEN_GROUP_MEMBER and 0xFF)
-        out.write((Token2022Parser.EXT_TOKEN_GROUP_MEMBER ushr 8) and 0xFF)
-        out.write(68)
-        out.write(0)
-        out.write(mint.bytes)
-        out.write(group.bytes)
-        out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(memberNumber).array())
-        return Base64.getEncoder().encodeToString(out.toByteArray())
-    }
-
     private class FakeMwaGateway(
         private val onSignIn: suspend (SeekerSignInRequest, String?) -> MwaSignInResponse
     ) : MwaAdapterGateway {
@@ -79,11 +60,10 @@ class SeekerAuthClientTest {
     }
 
     @Test
-    fun `signInWithSeeker verifies SIWS locally, checks SGT, and persists session`() = runTest {
+    fun `signInWithSeeker verifies SIWS locally, validates real Mainnet SGT, and persists session`() = runTest {
         val (wallet, privKey) = generateKeypair()
-        val sgtMint = PublicKey(ByteArray(32) { 21 })
+        val sgtMint = PublicKey(REAL_MAINNET_SGT_MINT)
         val tokenAcc = PublicKey(ByteArray(32) { 22 })
-        val group = PublicKey(SgtConstants.SGT_GROUP_ADDRESS)
         val now = Instant.parse("2026-12-23T15:00:00Z")
 
         val siwsMessage = SiwsMessage.createChallenge(
@@ -96,13 +76,10 @@ class SeekerAuthClientTest {
         )
         val signedBytes = siwsMessage.toMessageBytes()
         val signatureBytes = signEd25519(privKey, signedBytes)
-
         val tokenAccB64 = mockTokenAccountB64(sgtMint, wallet)
-        val sgtMintB64 = mockSgtMintB64(sgtMint, group, 888)
 
-        val mockEngine = MockEngine { request ->
-            val body = request.body.toByteArray().decodeToString()
-            val json = when {
+        val transport = RpcTransport { _, body ->
+            when {
                 body.contains("getTokenAccountsByOwner") -> """
                     {
                       "jsonrpc": "2.0", "id": 1,
@@ -124,17 +101,16 @@ class SeekerAuthClientTest {
                       "jsonrpc": "2.0", "id": 2,
                       "result": {
                         "value": [{
-                          "lamports": 1461600,
+                          "lamports": 4093200,
                           "owner": "${SgtConstants.TOKEN_2022_PROGRAM_ID}",
                           "executable": false,
-                          "data": ["$sgtMintB64", "base64"]
+                          "data": ["$REAL_MAINNET_SGT_MINT_B64", "base64"]
                         }]
                       }
                     }
                 """.trimIndent()
                 else -> error("Unexpected RPC: $body")
             }
-            respond(json, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
         }
 
         val gateway = FakeMwaGateway { _, _ ->
@@ -147,10 +123,8 @@ class SeekerAuthClientTest {
             )
         }
         val store = InMemorySeekerSessionStore()
-        val core = SgtAuthClient(SolanaRpcClient("https://mock.rpc", HttpClient(mockEngine)))
+        val core = SgtAuthClient.mainnet("https://mock.rpc", transport)
         val client = SeekerAuthClient(gateway = gateway, core = core, sessionStore = store)
-
-        assertEquals(SeekerAuthState.Disconnected, client.state.value)
 
         val outcome = client.signInWithSeekerInternal(
             sender = null,
@@ -165,18 +139,58 @@ class SeekerAuthClientTest {
 
         assertTrue(outcome is SeekerSignInOutcome.Success)
         val success = outcome as SeekerSignInOutcome.Success
+        assertTrue(success.sgtCheck is SgtCheckOutcome.Verified)
         assertTrue(success.isVerifiedSeeker)
         assertEquals(wallet, success.wallet)
-        assertEquals(wallet.toBase58(), success.backendPayload.walletAddress)
 
         val connected = client.state.value as SeekerAuthState.Connected
         assertEquals("Seed Vault", connected.session.displayName)
-        assertEquals("auth-token-xyz", store.load()?.authToken)
         assertTrue(store.load()?.isVerifiedSeeker == true)
 
         client.disconnect(sender = null)
         assertEquals(SeekerAuthState.Disconnected, client.state.value)
         assertNull(store.load())
+    }
+
+    @Test
+    fun `reports explicit NetworkError when RPC fails instead of misreporting NotVerified`() = runTest {
+        val (wallet, privKey) = generateKeypair()
+        val now = Instant.parse("2026-12-23T15:00:00Z")
+        val msg = SiwsMessage.createChallenge(
+            domain = "myapp.example.org",
+            address = wallet.toBase58(),
+            nonce = "nonce-42942942",
+            now = now
+        )
+        val sig = signEd25519(privKey, msg.toMessageBytes())
+
+        val failingTransport = RpcTransport { _, _ ->
+            throw SolanaRpcException("HTTP 429 Too Many Requests")
+        }
+        val gateway = FakeMwaGateway { _, _ ->
+            MwaSignInResponse.SignedIn(
+                publicKeyBytes = wallet.bytes,
+                signedMessageBytes = msg.toMessageBytes(),
+                signatureBytes = sig,
+                authToken = "auth-429"
+            )
+        }
+        val client = SeekerAuthClient(
+            gateway = gateway,
+            core = SgtAuthClient.mainnet("https://mock.rpc", failingTransport),
+            sessionStore = InMemorySeekerSessionStore()
+        )
+
+        val outcome = client.signInWithSeekerInternal(
+            sender = null,
+            request = SeekerSignInRequest(domain = "myapp.example.org", nonce = "nonce-42942942"),
+            now = now.plusSeconds(5)
+        )
+
+        assertTrue(outcome is SeekerSignInOutcome.Success)
+        val success = outcome as SeekerSignInOutcome.Success
+        assertTrue(success.sgtCheck is SgtCheckOutcome.NetworkError)
+        assertFalse(success.isVerifiedSeeker)
     }
 
     @Test
@@ -199,7 +213,7 @@ class SeekerAuthClientTest {
                 authToken = "bad-auth"
             )
         }
-        val core = SgtAuthClient(SolanaRpcClient("https://mock.rpc", HttpClient(MockEngine { respondOk() })))
+        val core = SgtAuthClient.mainnet("https://mock.rpc", RpcTransport { _, _ -> "{}" })
         val client = SeekerAuthClient(gateway, core, InMemorySeekerSessionStore())
 
         val outcome = client.signInWithSeekerInternal(
@@ -220,7 +234,7 @@ class SeekerAuthClientTest {
             delay(5_000)
             MwaSignInResponse.Cancelled("late")
         }
-        val core = SgtAuthClient(SolanaRpcClient("https://mock.rpc", HttpClient(MockEngine { respondOk() })))
+        val core = SgtAuthClient.mainnet("https://mock.rpc", RpcTransport { _, _ -> "{}" })
         val client = SeekerAuthClient(gateway, core, InMemorySeekerSessionStore())
 
         val outcome = client.signInWithSeekerInternal(

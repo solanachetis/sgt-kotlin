@@ -19,7 +19,9 @@ class Base58AndPublicKeyTest {
     fun `official SGT constants parse as valid 32-byte PublicKeys`() {
         val keys = listOf(
             SgtConstants.TOKEN_2022_PROGRAM_ID,
-            SgtConstants.SGT_GROUP_ADDRESS
+            SgtConstants.SGT_MINT_AUTHORITY,
+            SgtConstants.SGT_GROUP_ADDRESS,
+            SgtConstants.SGT_METADATA_ADDRESS
         )
         for (k in keys) {
             val pubkey = PublicKey(k)

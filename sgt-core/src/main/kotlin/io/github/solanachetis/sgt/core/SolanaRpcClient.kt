@@ -2,22 +2,29 @@ package io.github.solanachetis.sgt.core
 
 import io.ktor.client.*
 import io.ktor.client.engine.cio.*
-import io.ktor.client.request.*
-import io.ktor.client.statement.*
-import io.ktor.http.*
 import kotlinx.serialization.json.*
 import java.io.Closeable
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Lightweight Ktor-based Solana JSON-RPC client (JVM & Android compatible).
+ * Lightweight Solana JSON-RPC client (JVM & Android compatible).
+ *
+ * Uses [KtorRpcTransport] by default, or any custom [RpcTransport] (e.g. OkHttp).
  */
 class SolanaRpcClient(
     val rpcUrl: String,
-    private val httpClient: HttpClient = HttpClient(CIO),
-    private val ownsClient: Boolean = true
+    private val transport: RpcTransport
 ) : Closeable {
+
+    constructor(
+        rpcUrl: String,
+        httpClient: HttpClient = HttpClient(CIO),
+        ownsClient: Boolean = true
+    ) : this(
+        rpcUrl = rpcUrl,
+        transport = KtorRpcTransport(httpClient = httpClient, ownsClient = ownsClient)
+    )
 
     private val json = Json { ignoreUnknownKeys = true }
     private val requestId = AtomicLong(1)
@@ -81,17 +88,20 @@ class SolanaRpcClient(
             put("params", params)
         }
 
-        val response = httpClient.post(rpcUrl) {
-            contentType(ContentType.Application.Json)
-            setBody(payload.toString())
+        val bodyText = try {
+            transport.postJson(rpcUrl, payload.toString())
+        } catch (e: SolanaRpcException) {
+            throw e
+        } catch (e: Exception) {
+            throw SolanaRpcException("RPC transport error ($method): ${e.message}", e)
         }
 
-        val bodyText = response.bodyAsText()
-        if (!response.status.isSuccess()) {
-            throw SolanaRpcException("HTTP ${response.status.value} from RPC: $bodyText")
+        val root = try {
+            json.parseToJsonElement(bodyText).jsonObject
+        } catch (e: Exception) {
+            throw SolanaRpcException("Malformed JSON response from RPC ($method): ${e.message}", e)
         }
 
-        val root = json.parseToJsonElement(bodyText).jsonObject
         root["error"]?.let { errorObj ->
             throw SolanaRpcException("Solana RPC error ($method): $errorObj")
         }
@@ -129,8 +139,8 @@ class SolanaRpcClient(
     }
 
     override fun close() {
-        if (ownsClient) {
-            httpClient.close()
+        if (transport is Closeable) {
+            transport.close()
         }
     }
 }

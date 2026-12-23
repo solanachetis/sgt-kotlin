@@ -64,6 +64,19 @@ data class SeekerSession(
 }
 
 /**
+ * Explicit outcome of an on-chain SGT check, separating transient RPC/network errors
+ * from definitive "wallet does not hold an SGT" results.
+ */
+sealed class SgtCheckOutcome {
+    data class Verified(val result: SgtVerificationResult.Verified) : SgtCheckOutcome()
+    data class NotVerified(val result: SgtVerificationResult.NotVerified) : SgtCheckOutcome()
+    data object Skipped : SgtCheckOutcome()
+    data class NetworkError(val reason: String, val cause: Throwable? = null) : SgtCheckOutcome()
+
+    val isVerified: Boolean get() = this is Verified
+}
+
+/**
  * Outcome of [SeekerAuthClient.signInWithSeeker].
  */
 sealed class SeekerSignInOutcome {
@@ -74,9 +87,9 @@ sealed class SeekerSignInOutcome {
         val signatureBase58: String,
         val parsedSiwsMessage: SiwsMessage?,
         val backendPayload: BackendVerificationPayload,
-        val sgt: SgtVerificationResult? = null
+        val sgtCheck: SgtCheckOutcome = SgtCheckOutcome.Skipped
     ) : SeekerSignInOutcome() {
-        val isVerifiedSeeker: Boolean get() = sgt?.isVerified == true
+        val isVerifiedSeeker: Boolean get() = sgtCheck.isVerified
     }
 
     data class NoWalletFound(val message: String) : SeekerSignInOutcome()

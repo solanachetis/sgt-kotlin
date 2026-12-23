@@ -8,12 +8,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * Configuration for strict anti-spoofing SGT verification.
+ * Configuration for strict anti-spoofing SGT verification, defaulting to all official
+ * Solana Mainnet Seeker Genesis Token invariants.
  */
 data class SgtVerificationConfig(
     val sgtGroupAddress: PublicKey = PublicKey(SgtConstants.SGT_GROUP_ADDRESS),
-    val expectedMintAuthority: PublicKey? = null,
-    val expectedMetadataAddress: PublicKey? = null,
+    val expectedMintAuthority: PublicKey? = PublicKey(SgtConstants.SGT_MINT_AUTHORITY),
+    val expectedMetadataAddress: PublicKey? = PublicKey(SgtConstants.SGT_METADATA_ADDRESS),
+    val requireGroupMemberPointer: Boolean = true,
     val requireNftSupplyAndDecimals: Boolean = true,
     val requireNonTransferable: Boolean = false
 )
@@ -30,7 +32,7 @@ class SgtVerifier(
     constructor(
         rpcClient: SolanaRpcClient,
         sgtGroupAddress: PublicKey,
-        expectedMintAuthority: PublicKey? = null
+        expectedMintAuthority: PublicKey? = PublicKey(SgtConstants.SGT_MINT_AUTHORITY)
     ) : this(
         rpcClient = rpcClient,
         config = SgtVerificationConfig(
@@ -95,14 +97,6 @@ class SgtVerifier(
             return false
         }
 
-        val groupMember = mintInfo.tokenGroupMember ?: return false
-        if (groupMember.group != config.sgtGroupAddress) return false
-        if (groupMember.mint != mintAddress) return false
-
-        if (mintInfo.groupMemberPointerAddress != null && mintInfo.groupMemberPointerAddress != mintAddress) {
-            return false
-        }
-
         if (config.expectedMintAuthority != null && mintInfo.mintAuthority != config.expectedMintAuthority) {
             return false
         }
@@ -110,6 +104,17 @@ class SgtVerifier(
         if (config.expectedMetadataAddress != null && mintInfo.metadataPointerAddress != config.expectedMetadataAddress) {
             return false
         }
+
+        if (config.requireGroupMemberPointer && mintInfo.groupMemberPointerAddress != mintAddress) {
+            return false
+        }
+        if (mintInfo.groupMemberPointerAddress != null && mintInfo.groupMemberPointerAddress != mintAddress) {
+            return false
+        }
+
+        val groupMember = mintInfo.tokenGroupMember ?: return false
+        if (groupMember.group != config.sgtGroupAddress) return false
+        if (groupMember.mint != mintAddress) return false
 
         return true
     }

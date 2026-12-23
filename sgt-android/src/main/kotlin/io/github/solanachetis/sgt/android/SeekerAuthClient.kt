@@ -13,7 +13,10 @@ import io.github.solanachetis.sgt.siws.SiwsMessage
 import io.github.solanachetis.sgt.siws.SiwsVerificationResult
 import io.github.solanachetis.sgt.siws.SiwsVerifier
 import io.github.solanachetis.sgt.token.SgtVerificationResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -169,21 +172,19 @@ class SeekerAuthClient(
             parsedMessage = SiwsMessage.parse(rawMessage)
         }
 
-        val sgtResult = if (verifySgtOnChain) {
-            runCatching {
-                if (useDasApi) core.sgt.verifyViaDas(wallet) else core.sgt.verify(wallet)
-            }.getOrNull()
+        val sgtCheck = if (verifySgtOnChain) {
+            runSgtCheck(wallet, useDasApi)
         } else {
-            null
+            SgtCheckOutcome.Skipped
         }
 
-        val sgtMint = (sgtResult as? SgtVerificationResult.Verified)?.sgtMint?.toBase58()
+        val sgtMint = (sgtCheck as? SgtCheckOutcome.Verified)?.result?.sgtMint?.toBase58()
         val session = SeekerSession(
             walletAddress = wallet.toBase58(),
             authToken = response.authToken,
             accountLabel = response.accountLabel,
             walletUriBase = response.walletUriBase,
-            isVerifiedSeeker = sgtResult?.isVerified == true,
+            isVerifiedSeeker = sgtCheck.isVerified,
             sgtMint = sgtMint
         )
         sessionStore.save(session)
@@ -200,25 +201,54 @@ class SeekerAuthClient(
                 rawSiwsMessage = rawMessage,
                 signatureBase58 = signatureBase58
             ),
-            sgt = sgtResult
+            sgtCheck = sgtCheck
         )
     }
 
     /**
      * Re-checks SGT status for the cached session without prompting the wallet.
+     * Preserves the existing cached session if a transient [SgtCheckOutcome.NetworkError] occurs.
      */
-    suspend fun refreshSgtStatus(useDasApi: Boolean = false): SeekerSession? {
-        val current = sessionStore.load() ?: return null
-        val wallet = PublicKey.fromBase58OrNull(current.walletAddress) ?: return null
-        val sgtResult = if (useDasApi) core.sgt.verifyViaDas(wallet) else core.sgt.verify(wallet)
-        val sgtMint = (sgtResult as? SgtVerificationResult.Verified)?.sgtMint?.toBase58()
-        val updated = current.copy(
-            isVerifiedSeeker = sgtResult.isVerified,
-            sgtMint = sgtMint
-        )
-        sessionStore.save(updated)
-        _state.value = SeekerAuthState.Connected(updated)
-        return updated
+    suspend fun refreshSgtStatus(useDasApi: Boolean = false): SgtCheckOutcome {
+        val current = sessionStore.load() ?: return SgtCheckOutcome.Skipped
+        val wallet = PublicKey.fromBase58OrNull(current.walletAddress)
+            ?: return SgtCheckOutcome.NetworkError("Stored wallet address is invalid")
+
+        val outcome = runSgtCheck(wallet, useDasApi)
+        when (outcome) {
+            is SgtCheckOutcome.Verified -> {
+                val updated = current.copy(
+                    isVerifiedSeeker = true,
+                    sgtMint = outcome.result.sgtMint.toBase58()
+                )
+                sessionStore.save(updated)
+                _state.value = SeekerAuthState.Connected(updated)
+            }
+            is SgtCheckOutcome.NotVerified -> {
+                val updated = current.copy(isVerifiedSeeker = false, sgtMint = null)
+                sessionStore.save(updated)
+                _state.value = SeekerAuthState.Connected(updated)
+            }
+            is SgtCheckOutcome.NetworkError, SgtCheckOutcome.Skipped -> {
+                // Keep cached session intact so offline blips do not downgrade a verified user
+            }
+        }
+        return outcome
+    }
+
+    private suspend fun runSgtCheck(wallet: PublicKey, useDasApi: Boolean): SgtCheckOutcome {
+        return try {
+            val result = if (useDasApi) core.sgt.verifyViaDas(wallet) else core.sgt.verify(wallet)
+            when (result) {
+                is SgtVerificationResult.Verified -> SgtCheckOutcome.Verified(result)
+                is SgtVerificationResult.NotVerified -> SgtCheckOutcome.NotVerified(result)
+            }
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            SgtCheckOutcome.NetworkError(e.message ?: "SGT check cancelled", e)
+        } catch (e: Exception) {
+            SgtCheckOutcome.NetworkError(e.message ?: "RPC error during SGT check", e)
+        }
     }
 
     suspend fun disconnect(sender: ActivityResultSender? = null) {

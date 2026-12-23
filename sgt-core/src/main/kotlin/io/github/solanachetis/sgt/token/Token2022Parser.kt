@@ -15,7 +15,9 @@ object Token2022Parser {
 
     const val ACCOUNT_TYPE_MINT: Byte = 1
 
+    const val EXT_MINT_CLOSE_AUTHORITY = 3
     const val EXT_NON_TRANSFERABLE = 9
+    const val EXT_PERMANENT_DELEGATE = 12
     const val EXT_METADATA_POINTER = 18
     const val EXT_TOKEN_METADATA = 19
     const val EXT_GROUP_MEMBER_POINTER = 22
@@ -43,8 +45,12 @@ object Token2022Parser {
         val supply = readU64LE(data, 36)
         val decimals = data[44].toInt() and 0xFF
         val isInitialized = data[45].toInt() != 0
+        val freezeAuthOption = readU32LE(data, 46)
+        val freezeAuthority = if (freezeAuthOption == 1) PublicKey(data.copyOfRange(50, 82)) else null
 
         var isNonTransferable = false
+        var mintCloseAuthority: PublicKey? = null
+        var permanentDelegate: PublicKey? = null
         var metadataPointerAddress: PublicKey? = null
         var groupMemberPointerAddress: PublicKey? = null
         var tokenGroupMember: TokenGroupMemberExtension? = null
@@ -61,7 +67,17 @@ object Token2022Parser {
                 if (offset + extLength > data.size) break
 
                 when (extType) {
+                    EXT_MINT_CLOSE_AUTHORITY -> {
+                        if (extLength >= 32) {
+                            mintCloseAuthority = PublicKey(data.copyOfRange(offset, offset + 32))
+                        }
+                    }
                     EXT_NON_TRANSFERABLE -> isNonTransferable = true
+                    EXT_PERMANENT_DELEGATE -> {
+                        if (extLength >= 32) {
+                            permanentDelegate = PublicKey(data.copyOfRange(offset, offset + 32))
+                        }
+                    }
                     EXT_METADATA_POINTER -> {
                         if (extLength >= 64) {
                             metadataPointerAddress = PublicKey(data.copyOfRange(offset + 32, offset + 64))
@@ -98,10 +114,13 @@ object Token2022Parser {
 
         return Token2022MintInfo(
             mintAuthority = mintAuthority,
+            freezeAuthority = freezeAuthority,
             supply = supply,
             decimals = decimals,
             isInitialized = isInitialized,
             isNonTransferable = isNonTransferable,
+            mintCloseAuthority = mintCloseAuthority,
+            permanentDelegate = permanentDelegate,
             metadataPointerAddress = metadataPointerAddress,
             groupMemberPointerAddress = groupMemberPointerAddress,
             tokenGroupMember = tokenGroupMember,
