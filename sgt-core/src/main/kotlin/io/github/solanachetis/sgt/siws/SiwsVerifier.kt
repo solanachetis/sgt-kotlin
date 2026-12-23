@@ -20,14 +20,17 @@ sealed class SiwsVerificationResult {
 
 /**
  * Cryptographic and semantic verifier for Sign-In With Solana (SIWS) payloads.
+ *
+ * The expected domain and nonce are mandatory: without them, a signature made for another
+ * site, or one that was already used, would be accepted.
  */
 object SiwsVerifier {
 
     fun verify(
         rawMessage: String,
         signatureBase58: String,
-        expectedDomain: String? = null,
-        expectedNonce: String? = null,
+        expectedDomain: String,
+        expectedNonce: String,
         now: Instant = Instant.now()
     ): SiwsVerificationResult {
         val signatureBytes = runCatching { Base58.decode(signatureBase58) }.getOrNull()
@@ -38,18 +41,25 @@ object SiwsVerifier {
     fun verify(
         rawMessage: String,
         signatureBytes: ByteArray,
-        expectedDomain: String? = null,
-        expectedNonce: String? = null,
+        expectedDomain: String,
+        expectedNonce: String,
         now: Instant = Instant.now()
     ): SiwsVerificationResult {
+        if (expectedDomain.isBlank()) {
+            return SiwsVerificationResult.Invalid("Expected domain must not be blank")
+        }
+        if (expectedNonce.isBlank()) {
+            return SiwsVerificationResult.Invalid("Expected nonce must not be blank")
+        }
+
         val parsed = SiwsMessage.parse(rawMessage)
             ?: return SiwsVerificationResult.Invalid("Malformed SIWS message")
 
-        if (expectedDomain != null && parsed.domain != expectedDomain) {
+        if (parsed.domain != expectedDomain) {
             return SiwsVerificationResult.Invalid("Domain mismatch: expected '$expectedDomain', got '${parsed.domain}'")
         }
 
-        if (expectedNonce != null && parsed.nonce != expectedNonce) {
+        if (parsed.nonce != expectedNonce) {
             return SiwsVerificationResult.Invalid("Nonce mismatch")
         }
 

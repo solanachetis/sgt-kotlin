@@ -2,6 +2,8 @@ package io.github.solanachetis.sgt.core
 
 import io.ktor.client.*
 import io.ktor.client.engine.cio.*
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
 import java.io.Closeable
 import java.util.Base64
@@ -48,9 +50,12 @@ class SolanaRpcClient(
             add(buildJsonObject { put("encoding", "base64") })
         }
         val result = rpcCall("getMultipleAccounts", params)
-        val values = result.jsonObject["value"]?.jsonArray ?: return emptyList()
-        return values.map { el ->
-            if (el is JsonNull) null else parseAccountInfo(el.jsonObject)
+        return parseResponse("getMultipleAccounts") {
+            val values = requireValueArray(result)
+            check(values.size == addresses.size) { "expected ${addresses.size} accounts, got ${values.size}" }
+            values.map { el ->
+                if (el is JsonNull) null else parseAccountInfo(el.jsonObject)
+            }
         }
     }
 
@@ -64,8 +69,9 @@ class SolanaRpcClient(
             add(buildJsonObject { put("encoding", "base64") })
         }
         val result = rpcCall("getTokenAccountsByOwner", params)
-        val values = result.jsonObject["value"]?.jsonArray ?: return emptyList()
-        return values.mapNotNull { parseProgramAccount(it.jsonObject) }
+        return parseResponse("getTokenAccountsByOwner") {
+            requireValueArray(result).map { parseProgramAccount(it.jsonObject) }
+        }
     }
 
     /**
@@ -77,7 +83,8 @@ class SolanaRpcClient(
             put("page", page)
             put("limit", limit)
         }
-        return rpcCall("getAssetsByOwner", params).jsonObject
+        val result = rpcCall("getAssetsByOwner", params)
+        return parseResponse("getAssetsByOwner") { result.jsonObject }
     }
 
     internal suspend fun rpcCall(method: String, params: JsonElement): JsonElement {
@@ -93,6 +100,7 @@ class SolanaRpcClient(
         } catch (e: SolanaRpcException) {
             throw e
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             throw SolanaRpcException("RPC transport error ($method): ${e.message}", e)
         }
 
@@ -102,15 +110,27 @@ class SolanaRpcClient(
             throw SolanaRpcException("Malformed JSON response from RPC ($method): ${e.message}", e)
         }
 
-        root["error"]?.let { errorObj ->
+        // Some RPC servers send `"error": null` alongside a successful result.
+        root["error"]?.takeIf { it !is JsonNull }?.let { errorObj ->
             throw SolanaRpcException("Solana RPC error ($method): $errorObj")
         }
-        return root["result"] ?: throw SolanaRpcException("Missing 'result' in RPC response for $method")
+        return root["result"]?.takeIf { it !is JsonNull }
+            ?: throw SolanaRpcException("Missing 'result' in RPC response for $method")
     }
 
-    private fun parseProgramAccount(obj: JsonObject): ProgramAccount? {
-        val pubkeyStr = obj["pubkey"]?.jsonPrimitive?.content ?: return null
-        val accountObj = obj["account"]?.jsonObject ?: return null
+    private fun requireValueArray(result: JsonElement): JsonArray =
+        result.jsonObject["value"] as? JsonArray ?: error("missing 'value' array")
+
+    /** Reports an incomplete or malformed response as an RPC failure, never as an empty result. */
+    private inline fun <T> parseResponse(method: String, block: () -> T): T = try {
+        block()
+    } catch (e: RuntimeException) {
+        throw SolanaRpcException("Unexpected RPC response ($method): ${e.message}", e)
+    }
+
+    private fun parseProgramAccount(obj: JsonObject): ProgramAccount {
+        val pubkeyStr = obj["pubkey"]?.jsonPrimitive?.content ?: error("Missing token account pubkey")
+        val accountObj = obj["account"]?.jsonObject ?: error("Missing token account data")
         return ProgramAccount(
             pubkey = PublicKey(pubkeyStr),
             account = parseAccountInfo(accountObj)
@@ -128,7 +148,7 @@ class SolanaRpcClient(
                 Base64.getDecoder().decode(base64Str)
             }
             is JsonPrimitive -> Base64.getDecoder().decode(dataElement.content)
-            else -> ByteArray(0)
+            else -> error("Missing account data")
         }
         return AccountInfo(
             lamports = lamports,

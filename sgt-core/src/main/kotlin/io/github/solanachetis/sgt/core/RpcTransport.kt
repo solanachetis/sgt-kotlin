@@ -5,6 +5,8 @@ import io.ktor.client.engine.cio.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.Closeable
 
 /**
@@ -36,6 +38,7 @@ class KtorRpcTransport(
                 setBody(body)
             }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             throw SolanaRpcException("Network error calling RPC $url: ${e.message}", e)
         }
 
